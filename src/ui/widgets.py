@@ -148,4 +148,4 @@ class DataTable(Frame):
         if user_id == self.app.session.user.user_id:
             modal.message(self, "You cannot delete your own record!")
         else:
-            modal.delete(self, "Delete")
+            modal.delete(self, "Delete", command=)

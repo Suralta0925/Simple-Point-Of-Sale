@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+
+
+from pydantic import BaseModel, Field
 
 
 class UserModel(BaseModel):
@@ -24,7 +26,10 @@ class CreateUser(BaseModel):
     temp_password: str  # plain text on purpose: the user must change it at first login
     first_name: str
     last_name: str
-    role_name: str = "cashier"
+    role_name: str = Field(json_schema_extra={
+        "type": "dropdown",
+        "options": [("Admin", "admin"), ("Cashier", "cashier")],
+    })
 
 
 class LoginUser(BaseModel):

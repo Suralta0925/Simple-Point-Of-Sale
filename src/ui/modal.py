@@ -13,37 +13,153 @@ Reusable modals.
         Field("course_id", "Course", type="dropdown",
               options=[("BSIT", 1), ("BSCS", 2)]),   # (label shown, value returned)
     ]
-    modal.add(self, "Add Student", model, command=service.create)
-    modal.edit(self, "Edit Student", model, values=row_dict,
-               command=lambda data: service.update(student_id, data))
+    def on_create(result):            # result is the SAME model, with values filled in
+        student_service.create(result.name, result.email, result.course_id)
 
-`command` for add/edit receives ONE dict: {field.name: value}.
-Dropdown values are the *value* of the selected option (not the label).
+    modal.add(self, "Add Student", model, command=on_create)
+    modal.edit(self, "Edit Student", model, values=row_dict,
+               command=lambda result: student_service.update(student_id, result))
+
+`command` for add/edit receives the model back (a `Model`, same Fields) with
+`.value` set on every field. Use result.name, result["name"].value, or
+result.to_dict(). Dropdown values are the *value* of the selected option.
 If `command` raises an exception, the modal stays open and shows the error.
 """
+import copy as _copy
+import dataclasses
+import traceback
 from dataclasses import dataclass, field as dc_field
 from tkinter import Toplevel, Frame, Label, Entry, StringVar
 from tkinter import ttk
 
 # ---- adjust these two imports to match your project ----
-from ui.hover_button import HoverButton     # noqa
+from ui.hover_button import HoverButton      # noqa
 from config import COLORS               # noqa
 # --------------------------------------------------------
 
 
 @dataclass
 class Field:
-    name: str                       # key in the returned dict
+    name: str                       # attribute / key name
     label: str                      # text shown above the input
     type: str = "entry"             # "entry" | "password" | "dropdown"
     options: list = dc_field(default_factory=list)
     # options: ["A", "B"]  or  [("Label A", 1), ("Label B", 2)]
     default: object = ""
     required: bool = True
+    value: object = None            # pre-fill (edit) / filled-in result (add & edit)
+    cast: object = None             # e.g. int / float, applied to the typed text
+
+
+class Model(list):
+    """A list of Fields. Pass it in, and the same shape comes back with `.value` filled.
+
+        result.name            -> value of the "name" field
+        result["name"]         -> the Field object
+        result.to_dict()       -> {"name": ..., "course_id": ...}
+    """
+
+    def __init__(self, fields=()):
+        super().__init__(fields)
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            for f in self:
+                if f.name == key:
+                    return f
+            raise KeyError(key)
+        return super().__getitem__(key)
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        for f in self:
+            if f.name == name:
+                return f.value
+        raise AttributeError(name)
+
+    def fill(self, values):
+        """Set field values from a dict (e.g. a database row)."""
+        for f in self:
+            if f.name in values:
+                f.value = values[f.name]
+        return self
+
+    def to_dict(self):
+        return {f.name: f.value for f in self}
+
+    def copy(self):
+        return Model(_copy.copy(f) for f in self)
+
+
+_CASTS = {int: int, float: float, "int": int, "float": float}
+
+
+def model_from_class(cls):
+    """Build a Model from a dataclass or pydantic (v2) class.
+
+    Per-field options go in the field's metadata (dataclass) or
+    json_schema_extra (pydantic):
+        label, type ("entry" | "password" | "dropdown"), options, required, skip
+    e.g.  role: str = field(metadata={"type": "dropdown",
+                                      "options": [("Admin", "admin"), ("Staff", "staff")]})
+          id: int = field(default=0, metadata={"skip": True})   # no input made
+    """
+    items = []   # (name, annotation, default, required, meta)
+    if dataclasses.is_dataclass(cls):
+        for f in dataclasses.fields(cls):
+            has_default = (f.default is not dataclasses.MISSING
+                           or f.default_factory is not dataclasses.MISSING)
+            default = f.default if f.default is not dataclasses.MISSING else ""
+            items.append((f.name, f.type, default, not has_default, dict(f.metadata)))
+    elif hasattr(cls, "model_fields"):
+        for name, info in cls.model_fields.items():
+            extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
+            required = info.is_required()
+            items.append((name, info.annotation, "" if required else info.default,
+                          required, dict(extra)))
+    else:
+        raise TypeError(f"{cls!r} must be a dataclass or pydantic model, or pass a list of Field.")
+
+    fields = []
+    for name, ann, default, required, meta in items:
+        if meta.get("skip"):
+            continue
+        fields.append(Field(
+            name=name,
+            label=meta.get("label", name.replace("_", " ").title()),
+            type=meta.get("type", "entry"),
+            options=meta.get("options", []),
+            default=default if default is not None else "",
+            required=meta.get("required", required),
+            cast=_CASTS.get(ann),
+        ))
+    return Model(fields)
+
+
+def _read_response(resp):
+    """Understand a ServiceResponse-like object. Returns (ok, message).
+    Adjust the attribute names below if yours differ."""
+    if resp is None:
+        return True, None
+    ok = True
+    for attr in ("success", "ok", "is_ok", "is_success"):
+        if hasattr(resp, attr):
+            v = getattr(resp, attr)
+            ok = bool(v() if callable(v) else v)
+            break
+    msg = None
+    for attr in ("message", "msg"):
+        if hasattr(resp, attr):
+            msg = getattr(resp, attr)
+            break
+    return ok, msg
 
 
 class _Modal:
     def __init__(self, parent_root, title="Modal"):
+        self.parent_root = parent_root
+        self.notify = True          # show a message modal after a successful action
         self.parent = parent_root.app.root
         self.parent.update_idletasks()
         self._px, self._py = self.parent.winfo_rootx(), self.parent.winfo_rooty()
@@ -85,14 +201,23 @@ class _Modal:
         self.win.geometry(f"{width}x{height}+{x}+{y}")
 
     def _run(self, fn, *args):
-        """Run a service callback. Close on success, show the error on failure."""
+        """Run a service callback.
+        - returns a ServiceResponse: fail -> stay open and show its message
+        - raises: stay open and show the error
+        - success -> close (and show the success message if self.notify)"""
         try:
-            if fn:
-                fn(*args)
+            resp = fn(*args) if fn else None
         except Exception as e:
+            traceback.print_exc()       # remove once everything works
             self._show_error(str(e))
             return False
+        ok, msg = _read_response(resp)
+        if not ok:
+            self._show_error(msg or "Something went wrong.")
+            return False
         self.close()
+        if self.notify and msg:
+            _MessageModal(self.parent_root, msg)
         return True
 
     def _show_error(self, text):
@@ -138,11 +263,23 @@ class _FormModal(_Modal):
 
     def __init__(self, parent, title, model, command, submit_text, values=None):
         super().__init__(parent, title)
-        self.model = model
+        # `model` may be a list of Field, a Model, or a class (dataclass / pydantic)
+        self.model_cls = None
+        if isinstance(model, type):
+            self.model_cls = model
+            model = model_from_class(model)
+        if values is not None and not isinstance(values, dict):   # an instance, e.g. a User
+            values = (dataclasses.asdict(values) if dataclasses.is_dataclass(values)
+                      else values.model_dump() if hasattr(values, "model_dump")
+                      else vars(values))
+        # Work on a copy so the model you passed in is never mutated / reusable
+        self.model = Model(model).copy()
+        if values:
+            self.model.fill(values)
+        model = self.model
         self.command = command
         self.vars = {}          # field.name -> StringVar
         self.lookup = {}        # field.name -> {label: value} for dropdowns
-        values = values or {}
 
         form = Frame(self.body, bg="white")
         form.pack(fill="x", padx=30)
@@ -152,7 +289,7 @@ class _FormModal(_Modal):
                   bg="white", fg="black", anchor="w").pack(fill="x", pady=(8, 0))
             var = StringVar()
             self.vars[f.name] = var
-            current = values.get(f.name, f.default)
+            current = f.value if f.value is not None else f.default
 
             if f.type == "dropdown":
                 pairs = [o if isinstance(o, tuple) else (str(o), o) for o in f.options]
@@ -167,8 +304,8 @@ class _FormModal(_Modal):
                         break
             else:
                 var.set("" if current is None else str(current))
-                Entry(form, textvariable=var, bd=1, relief="solid",
-                      show="*" if f.type == "password" else "").pack(fill="x", ipady=3)
+                Entry(form, textvariable=var, bd=1, relief="solid",bg='white', fg='black',
+                      show="*" if f.type == "password" else "").pack(fill="x", ipady=5, ipadx=5)
 
         HoverButton(self.footer, text=submit_text, bg="white",
                     hover_bg=COLORS["primary"], fg="black",
@@ -180,16 +317,22 @@ class _FormModal(_Modal):
         self._fit()
 
     def collect(self):
-        data = {}
-        for f in self.model:
+        """Return a copy of the model with each field's .value set from the inputs."""
+        result = self.model.copy()
+        for f in result:
             raw = self.vars[f.name].get().strip()
             if f.required and not raw:
                 raise ValueError(f"{f.label} is required.")
             if f.type == "dropdown":
-                data[f.name] = self.lookup[f.name].get(raw)   # selected VALUE
+                f.value = self.lookup[f.name].get(raw)   # selected VALUE
+            elif f.cast and raw != "":
+                try:
+                    f.value = f.cast(raw)
+                except ValueError:
+                    raise ValueError(f"{f.label} is not a valid number.")
             else:
-                data[f.name] = raw
-        return data
+                f.value = raw
+        return result
 
     def submit(self):
         try:
@@ -197,6 +340,13 @@ class _FormModal(_Modal):
         except ValueError as e:
             self._show_error(str(e))
             return
+        if self.model_cls:      # hand back an instance of the class you passed in
+            try:
+                data = self.model_cls(**data.to_dict())
+            except Exception as e:
+                traceback.print_exc()   # remove once everything works
+                self._show_error(str(e))
+                return
         self._run(self.command, data)
 
 
@@ -207,13 +357,22 @@ def message(parent, message, title="Message"):
 
 
 def delete(parent, message="Are you sure you want to delete this?",
-           command=None, title="DELETE"):
-    return _DeleteModal(parent, message, title, command)
+           command=None, title="DELETE", notify=True):
+    m = _DeleteModal(parent, message, title, command)
+    m.notify = notify
+    return m
 
 
-def add(parent, title, model, command):
-    return _FormModal(parent, title, model, command, "Create")
+def add(parent, title, model, command, notify=True):
+    """model: a class (dataclass / pydantic), a Model, or a list of Field.
+    With a class, `command` receives an instance of it."""
+    m = _FormModal(parent, title, model, command, "Create")
+    m.notify = notify
+    return m
 
 
-def edit(parent, title, model, values, command):
-    return _FormModal(parent, title, model, command, "Save", values=values)
+def edit(parent, title, model, command, values=None, notify=True):
+    """values: dict or an instance of the model class. Pre-fills the inputs."""
+    m = _FormModal(parent, title, model, command, "Save", values=values)
+    m.notify = notify
+    return m

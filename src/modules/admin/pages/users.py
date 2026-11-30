@@ -1,7 +1,10 @@
 from tkinter import Frame, Label, messagebox
 
+import service
 from config import COLORS
-from ui import DataTable, PlaceholderEntry
+from models import CreateUser
+from service import user_service
+from ui import DataTable, PlaceholderEntry, HoverButton, modal
 
 from .base import Page
 
@@ -24,8 +27,17 @@ class UsersPage(Page):
         header.pack(fill="x")
 
         bar = Frame(header, bg="white", padx=10, pady=10)
-        bar.pack(fill="x")
+        bar.pack(fill="x", expand=True, side="left", padx=(0,20))
         Label(bar, image=images.get("search", SEARCH_ICON_SHRINK), bg="white").pack(side="left", padx=(0, 20))
+        HoverButton(
+            header,
+            text="Create User",
+            bg =  'white',
+            hover_bg=COLORS['primary'],
+            fg='black',
+            command=lambda : modal.add(self, "Add User", CreateUser, self.app.user_service.create_account)
+        ).pack(side='right')
+
 
         # TODO: filter the table as the user types.
         self.search_box = PlaceholderEntry(
