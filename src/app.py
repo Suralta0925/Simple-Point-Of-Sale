@@ -1,14 +1,14 @@
 """QuickMart POS: application entry point.   Run with:  python app.py"""
-from tkinter import Tk, TclError
+from tkinter import Tk, TclError, messagebox
 
 from config import settings
 from core import ScreenManager, Session
-from database import Database
+from database import Database, DatabaseError
 from modules.admin import AdminView
 from modules.auth import LoginView
 from modules.cashier import CashierView
-from service import UserService
-from ui import ImageStore
+from service import ProductService, UserService
+from ui import ImageStore, apply_styles
 
 
 class App:
@@ -23,6 +23,7 @@ class App:
     def __init__(self, root: Tk):
         self.root = root
         self._configure_window()
+        apply_styles(root)
 
         # shared objects: created once, reached by every screen through `app`
         self.images = ImageStore()
@@ -30,6 +31,7 @@ class App:
         self.db = Database()
         self.session = Session()
         self.user_service = UserService(self.db)
+        self.product_service = ProductService(self.db)
         self.screens = ScreenManager(root, self)
 
     def _configure_window(self) -> None:
@@ -70,7 +72,17 @@ def show_when_ready(root: Tk) -> None:
 def main() -> None:
     root = Tk()
     root.withdraw()  # stay hidden while we build everything
-    App(root).start()
+    try:
+        app = App(root)
+    except DatabaseError as exc:
+        messagebox.showerror(
+            "Cannot connect to MariaDB",
+            f"{exc}\n\nCheck that MariaDB is running and that the database name, user and password "
+            "in src/config/db_config.py are correct.",
+        )
+        root.destroy()
+        return
+    app.start()
     show_when_ready(root)
     root.mainloop()
 

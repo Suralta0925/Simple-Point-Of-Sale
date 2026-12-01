@@ -1,6 +1,7 @@
 from tkinter import Frame, Label
 
 from config import COLORS, SIZE, font
+from service import UserService
 from ui import ImageStore
 
 from .base import Page
@@ -43,17 +44,22 @@ class StatCard(Frame):
         Label(text, text=label, font=font(SIZE["text"]), fg=COLORS["darkerGray"], bg="white").pack(anchor="w")
         Label(text, text=value, font=font(SIZE["text2"], bold=True), fg="black", bg="white").pack(anchor="w")
 
-
 class RecordPanel(Frame):
     """A white list panel with a title (e.g. 'Recent Transactions')."""
 
-    def __init__(self, parent, title: str):
+    def __init__(self, parent,service : UserService, title: str):
         super().__init__(parent, bg="white", padx=10, pady=20)
-        Label(self, text=title, bg="white", fg="black", font=font(SIZE["smaller"], bold=True)).pack()
+        Label(self, text=title, bg="white", fg="black", font=font(SIZE["smaller"], bold=True)).pack(pady=(0,30))
 
         self.body = Frame(self, bg="white")  # rows will go here once the data is connected
         self.body.pack(fill="both", expand=True)
-        Label(self.body, text="Empty", bg="white", fg="black").pack()
+        if title == PANELS[0]:
+            for idx, user in enumerate(service.CashierRanking().data,1):
+                column = Frame(self.body, padx=10, bg="white", bd=1,borderwidth=2)
+                Label(column, text=str(idx), bg="white", fg="black",font=('Arial', 15, 'bold')).pack(side="left")
+                Label(column, text=user.full_name, bg="white", fg="black",font=('Arial', 15)).pack(side="left", padx=20)
+                Label(column, text=f"₱ {str(user.total_sales)}", bg="white", fg="black",font=('Arial', 15, 'bold')).pack(side="right")
+                column.pack(fill='x')
 
 
 class DashboardPage(Page):
@@ -65,4 +71,4 @@ class DashboardPage(Page):
 
         body = Frame(self, bg=COLORS["lightGray"], padx=OUTER, pady=30)
         body.pack(fill="both", expand=True)
-        spread(body, [RecordPanel(body, title) for title in PANELS])
+        spread(body, [RecordPanel(body, app.user_service,title) for title in PANELS])

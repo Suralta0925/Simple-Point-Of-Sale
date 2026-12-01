@@ -2,7 +2,7 @@ from tkinter import Frame, Label
 
 from config import COLORS, SIZE, font
 from core import BaseScreen
-from ui import Logo
+from ui import Logo, HoverButton, MessageBox
 
 from .pages import DashboardPage, Page, ProductsPage, SalesPage, UsersPage
 from .sidebar import SidebarButton
@@ -48,6 +48,30 @@ class AdminView(BaseScreen):
             )
             button.pack(fill="x", anchor="w")
             self._buttons[page_cls] = button
+
+        HoverButton(
+            sidebar,
+            hover_bg='red',
+            bg='white',
+            fg='black',
+            text="Logout",
+            command=lambda s=sidebar: self.logout(s)
+        ).pack(side='bottom', fill='x')
+
+
+    def logout(self, parent):
+
+        def logout():
+            if self.app.session.user is not None:
+                self.app.session.logout()
+            self.app.navigate("login")
+
+        message = MessageBox(parent)
+        message.ask("Are you sure you want to logout?", on_yes=logout,danger=True)
+        message.pack()
+
+
+
 
     def show_page(self, page_cls: type[Page]) -> None:
         if page_cls is self._current:

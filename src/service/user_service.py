@@ -1,4 +1,4 @@
-"""User business rules: login, listing, account creation, password handling.
+"""User business rules: login, listing, account create/edit/delete, password handling.
 
 Password lifecycle
 ------------------
@@ -10,12 +10,11 @@ Password lifecycle
 from __future__ import annotations
 
 import secrets
-import sqlite3
 
 import bcrypt
 
-from database import Database
-from models import CreateUser, LoginUser, UserModel
+from database import Database, DatabaseError, IntegrityError
+from models import CreateUser, LoginUser, UpdateUser, UserModel
 from repository import UserRepo
 
 from .service_response import ServiceResponse
@@ -27,13 +26,23 @@ class UserService:
     def __init__(self, db: Database):
         self._db = db
 
+
+    def CashierRanking(self):
+        try:
+            with self._db.transaction() as conn:
+                cashiers = UserRepo(conn).getSaleRanking()
+        except DatabaseError as exc:
+            return ServiceResponse.fail("Could not reach the database.", error=exc)
+        return ServiceResponse.ok(data=cashiers)
+
+
     # ------------------------------------------------------------------ queries
     def login(self, credentials: LoginUser) -> ServiceResponse:
         """On success, `data` holds the UserModel. The caller decides what to do with it."""
         try:
             with self._db.transaction() as conn:
                 user = UserRepo(conn).get_by_username(credentials.username)
-        except sqlite3.Error as exc:
+        except DatabaseError as exc:
             return ServiceResponse.fail("Could not reach the database.", error=exc)
 
         if user is None or not self._password_matches(user, credentials.password):
@@ -45,20 +54,50 @@ class UserService:
         try:
             with self._db.transaction() as conn:
                 users = UserRepo(conn).get_all()
-        except sqlite3.Error as exc:
+        except DatabaseError as exc:
             return ServiceResponse.fail("Could not load users.", error=exc)
         return ServiceResponse.ok(data=users)
 
     # ----------------------------------------------------------------- commands
     def create_account(self, user: CreateUser) -> ServiceResponse:
+        """On success, `data` is the new user's id."""
         try:
             with self._db.transaction() as conn:
-                UserRepo(conn).create(user)
-        except sqlite3.IntegrityError as exc:
+                user_id = UserRepo(conn).create(user)
+        except IntegrityError as exc:
             return ServiceResponse.fail("That username is taken (or the role is invalid).", error=exc)
-        except sqlite3.Error as exc:
+        except DatabaseError as exc:
             return ServiceResponse.fail("Unable to create user.", error=exc)
-        return ServiceResponse.ok("Successfully created user.")
+        return ServiceResponse.ok("Successfully created user.", data=user_id)
+
+    def update_user(self, user_id: int, changes: UpdateUser) -> ServiceResponse:
+        """Edit name, username and role. A non-blank `temp_password` also resets the password
+        (the user must change it at next login). Both steps happen in ONE transaction."""
+        try:
+            with self._db.transaction() as conn:
+                repo = UserRepo(conn)
+                if not repo.update(user_id, changes):
+                    return ServiceResponse.fail("User not found.")
+                if changes.temp_password:
+                    repo.set_password(user_id, changes.temp_password, must_change=True)
+        except IntegrityError as exc:
+            return ServiceResponse.fail("That username is taken (or the role is invalid).", error=exc)
+        except DatabaseError as exc:
+            return ServiceResponse.fail("Unable to update user.", error=exc)
+        return ServiceResponse.ok("Successfully updated user.")
+
+    def delete_user(self, user_id: int, acting_user_id: int) -> ServiceResponse:
+        """Soft delete (the user can no longer sign in; past sales keep their name)."""
+        if user_id == acting_user_id:
+            return ServiceResponse.fail("You cannot delete the account you are signed in with.")
+        try:
+            with self._db.transaction() as conn:
+                deleted = UserRepo(conn).deactivate(user_id)
+        except DatabaseError as exc:
+            return ServiceResponse.fail("Unable to delete user.", error=exc)
+        if not deleted:
+            return ServiceResponse.fail("User not found.")
+        return ServiceResponse.ok("Successfully deleted user.")
 
     def change_own_password(self, user_id: int, new_password: str) -> ServiceResponse:
         """The user picks their own password -> stored hashed."""
@@ -80,7 +119,7 @@ class UserService:
         try:
             with self._db.transaction() as conn:
                 updated = UserRepo(conn).set_password(user_id, value, must_change)
-        except sqlite3.Error as exc:
+        except DatabaseError as exc:
             return ServiceResponse.fail("Unable to update the password.", error=exc)
         if not updated:
             return ServiceResponse.fail("User not found.")

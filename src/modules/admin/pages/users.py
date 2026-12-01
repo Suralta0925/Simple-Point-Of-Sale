@@ -1,67 +1,68 @@
-from tkinter import Frame, Label, messagebox
+from __future__ import annotations
 
-import service
-from config import COLORS
-from models import CreateUser
-from service import user_service
-from ui import DataTable, PlaceholderEntry, HoverButton, modal
+from pydantic import ValidationError
 
-from .base import Page
+from models import ROLE_OPTIONS, CreateUser, UpdateUser, first_error
+from service import ServiceResponse
+from ui import Field
 
-SEARCH_ICON_SHRINK = 15
+from .record_page import RecordPage
 
 
-class UsersPage(Page):
-    COLUMNS = ("id", "username", "password", "name", "role", "actions")
+class UsersPage(RecordPage):
+    NOUN = "user"
+    SEARCH_HINT = "Search by name or username"
+    COLUMNS = (
+        ("id", "ID", 70, "w"),
+        ("username", "Username", 170, "w"),
+        ("name", "Name", 220, "w"),
+        ("role", "Role", 110, "w"),
+        ("password", "Password", 110, "w"),
+    )
+    FIELDS = (
+        Field("first_name", "First name"),
+        Field("last_name", "Last name"),
+        Field("username", "Username"),
+        Field("role_name", "Role", type="dropdown", options=ROLE_OPTIONS),
+        Field("temp_password", "Temporary password", type="password"),
+    )
+    EDIT_LABELS = {"temp_password": "New temporary password (blank keeps current)"}
+    HIDDEN_IN_VIEW = ("temp_password",)
 
-    def __init__(self, parent, app):
-        super().__init__(parent, app)
-        self._build_search_bar(app.images)
-        card = Frame(self, bg="white", bd=1, relief="solid")
-        card.pack(fill="both", expand=True, padx=30, pady=30)
-        self.table = DataTable(card,app, self.COLUMNS)
-        self.table.pack(fill="both", expand=True)
+    def load_records(self) -> ServiceResponse:
+        return self.app.user_service.list_users()
 
-    def _build_search_bar(self, images) -> None:
-        header = Frame(self, bg=COLORS["lightGray"], padx=30, pady=30)
-        header.pack(fill="x")
+    def record_id(self, user) -> int:
+        return user.user_id
 
-        bar = Frame(header, bg="white", padx=10, pady=10)
-        bar.pack(fill="x", expand=True, side="left", padx=(0,20))
-        Label(bar, image=images.get("search", SEARCH_ICON_SHRINK), bg="white").pack(side="left", padx=(0, 20))
-        HoverButton(
-            header,
-            text="Create User",
-            bg =  'white',
-            hover_bg=COLORS['primary'],
-            fg='black',
-            command=lambda : modal.add(self, "Add User", CreateUser, self.app.user_service.create_account)
-        ).pack(side='right')
+    def table_values(self, user):
+        # never print a password; just say whether the user still has to choose their own
+        return (user.user_id, user.username, user.full_name, user.role_name.capitalize(),
+                "Temporary" if user.must_change_password else "Set")
 
+    def form_values(self, user) -> dict:
+        return {"first_name": user.first_name, "last_name": user.last_name, "username": user.username,
+                "role_name": user.role_name, "temp_password": ""}
 
-        # TODO: filter the table as the user types.
-        self.search_box = PlaceholderEntry(
-            bar, placeholder="Search by name or username",
-            bg="white", fg="black", relief="flat", bd=0, highlightthickness=0,
-        )
-        self.search_box.pack(side="left", fill="x", expand=True)
+    def search_text(self, user) -> str:
+        return f"{user.full_name} {user.username}"
 
-    def on_show(self) -> None:
-        """Reload every time the page is opened, so the list is never stale."""
-        result = self.app.user_service.list_users()
-        if not result.success:
-            messagebox.showerror("Users", result.message)
-            return
+    def record_name(self, values: dict) -> str:
+        return f"{values.get('first_name', '')} {values.get('last_name', '')}".strip() or "this user"
 
-        self.table.set_rows([
-            (
-                user.user_id,
-                user.username,
-                # a temporary password is shown so the admin can hand it over
-                user.password_hash if user.must_change_password else "Encrypted",
-                user.full_name,
-                user.role_name.upper(),
-            )
-            for user in result.data
-        ])
+    def create(self, values: dict) -> ServiceResponse:
+        try:
+            data = CreateUser(**values)
+        except ValidationError as exc:
+            return ServiceResponse.fail(first_error(exc))
+        return self.app.user_service.create_account(data)
 
+    def update(self, record_id: int, values: dict) -> ServiceResponse:
+        try:
+            data = UpdateUser(**values)
+        except ValidationError as exc:
+            return ServiceResponse.fail(first_error(exc))
+        return self.app.user_service.update_user(record_id, data)
+
+    def remove(self, record_id: int) -> ServiceResponse:
+        return self.app.user_service.delete_user(record_id, self.app.session.user.user_id)
