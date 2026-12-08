@@ -1,7 +1,3 @@
-from encodings.punycode import selective_len
-
-from pydantic import BaseModel
-
 from models import CreateProduct
 from repository import Repository
 
@@ -65,6 +61,6 @@ class Products(Repository):
     def delete(self, table_id):
         cursor = self._cursor()
         try:
-            cursor.execute("update from products set is_active=0 where product_id=?",(table_id,))
+            cursor.execute("update products set is_active=0 where product_id=?",(table_id,))
         finally:
             cursor.close()
