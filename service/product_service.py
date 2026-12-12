@@ -32,6 +32,7 @@ class ProductService(Service):
             selling_price=selling_price,
             stock_quantity=stock_quantity
         )
+
         with self._db.transaction() as conn:
             Products(conn).update(product_id, product_model)
 

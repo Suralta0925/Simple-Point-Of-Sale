@@ -54,7 +54,7 @@ class Products(Repository):
                             table_id
                             )
                            )
-            return self._fetchAll(cursor)
+            return cursor.rowcount
         finally:
             cursor.close()
 

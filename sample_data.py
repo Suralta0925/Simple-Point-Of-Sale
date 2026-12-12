@@ -103,6 +103,7 @@ def add_product(product_name, category_id, selling_price, stock_quantity):
 
 
 def update_product(product_id, product_name, category_id, selling_price, stock_quantity):
+
     _call(product_serv.updateProduct, product_id, product_name, category_id, selling_price, stock_quantity)
 
 
